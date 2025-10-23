@@ -102,6 +102,7 @@
           <th>Akurasi (m)</th>
           <th>Alamat IP</th>
           <th>Waktu</th>
+          <th>Wilayah</th>
           <th>Zona Waktu</th>
           <th>Platform</th>
           <th>Bahasa</th>
@@ -116,28 +117,75 @@
     <div class="pagination" id="pagination"></div>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script>
       let map;
       let markers = {};
       let allData = [];
       let filteredData = [];
       let initialized = false;
-
+      let addressCache = {};
       const rowsPerPage = 10;
       let currentPage = 1;
+
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      // FUNGSI INI YANG DIPERBAIKI
+      async function getAddress(lat, lon) {
+        const cacheKey = `${lat.toFixed(5)},${lon.toFixed(5)}`;
+        if (addressCache[cacheKey]) {
+          return addressCache[cacheKey];
+        }
+
+        try {
+          const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}`;
+          const response = await fetch(url, {
+            headers: {
+              Accept: "application/json",
+              "User-Agent": "ID-LocationViewer/1.0 (dev.test@example.com)",
+            },
+          });
+
+          if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+          }
+
+          const data = await response.json();
+
+          if (data && data.address) {
+            const addr = data.address;
+            const addressParts = [
+              addr.road || addr.path || addr.pedestrian,
+              addr.village || addr.suburb,
+              addr.city_district || addr.town,
+              addr.county || addr.city,
+              addr.state,
+            ];
+            // Jika setelah digabung hasilnya tetap kosong, kembalikan '-'
+            const formattedAddress =
+              addressParts.filter(Boolean).join(", ") || "-";
+            addressCache[cacheKey] = formattedAddress;
+            return formattedAddress;
+          } else {
+            // Jika alamat tidak ditemukan, kembalikan '-'
+            addressCache[cacheKey] = "-";
+            return "-";
+          }
+        } catch (error) {
+          console.error("Gagal melakukan reverse geocoding:", error);
+          // Jika terjadi error, kembalikan '-'
+          return "-";
+        }
+      }
 
       async function loadData() {
         try {
           const res = await fetch("/history");
           const arr = await res.json();
-
-          // Urutkan dari terbaru ke lama
           allData = arr.sort((a, b) => b.timestamp - a.timestamp);
-          filteredData = allData;
-
-          renderTable();
-          renderMap();
-          renderPagination();
+          // Panggil applyFilter agar filter tetap aktif saat refresh
+          // false berarti jangan reset ke halaman 1
+          applyFilter(false);
         } catch (err) {
           console.error("Gagal memuat data:", err);
         }
@@ -166,7 +214,7 @@
 
         if (!filteredData.length) {
           tbody.innerHTML =
-            "<tr><td colspan='12'>Tidak ada data lokasi</td></tr>";
+            "<tr><td colspan='13'>Tidak ada data lokasi</td></tr>";
           return;
         }
 
@@ -188,6 +236,7 @@
                 "id-ID"
               )}</div>
             </td>
+            <td id="address-${p.id}" class="small">Memuat...</td>
             <td>${p.info?.timezone ?? "-"}</td>
             <td>${p.info?.platform ?? "-"}</td>
             <td>${p.info?.language ?? "-"}</td>
@@ -199,17 +248,36 @@
           `;
           tbody.appendChild(tr);
         });
+
+        fetchAndDisplayAllAddresses(pageData);
+      }
+
+      async function fetchAndDisplayAllAddresses(pageData) {
+        for (const p of pageData) {
+          const address = await getAddress(p.lat, p.lon);
+
+          // Cek apakah selnya masih ada sebelum diubah
+          const cell = document.getElementById(`address-${p.id}`);
+          if (cell) {
+            cell.textContent = address;
+          }
+
+          // Hanya beri jeda jika alamat tidak ditemukan di cache
+          // getAddress akan mengembalikan dari cache dengan cepat
+          const cacheKey = `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`;
+          if (!addressCache[cacheKey]) {
+            await sleep(1100);
+          }
+        }
       }
 
       function renderMap() {
-        if (!filteredData.length) {
-          if (!initialized) {
-            map = L.map("map").setView([0, 0], 2);
-            L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-              attribution: "&copy; OpenStreetMap",
-            }).addTo(map);
-            initialized = true;
-          }
+        if (!filteredData.length && !initialized) {
+          map = L.map("map").setView([0, 0], 2);
+          L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+            attribution: "&copy; OpenStreetMap",
+          }).addTo(map);
+          initialized = true;
           return;
         }
 
@@ -224,10 +292,7 @@
           initialized = true;
         }
 
-        // Hapus marker lama
-        for (const id in markers) {
-          map.removeLayer(markers[id]);
-        }
+        Object.values(markers).forEach((marker) => map.removeLayer(marker));
         markers = {};
 
         const bounds = [];
@@ -244,14 +309,15 @@
           bounds.push([p.lat, p.lon]);
         });
 
-        if (bounds.length) map.fitBounds(bounds, { maxZoom: 16 });
+        if (bounds.length) {
+          map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
+        }
       }
 
       function renderPagination() {
         const totalPages = Math.ceil(filteredData.length / rowsPerPage);
         const container = document.getElementById("pagination");
         container.innerHTML = "";
-
         if (totalPages <= 1) return;
 
         const prev = document.createElement("button");
@@ -295,7 +361,7 @@
         }
       }
 
-      function applyFilter() {
+      function applyFilter(resetPage = true) {
         const keyword = document
           .getElementById("filterInput")
           .value.toLowerCase();
@@ -305,7 +371,7 @@
             (p.ip ?? "").toLowerCase().includes(keyword) ||
             (p.info?.platform ?? "").toLowerCase().includes(keyword)
         );
-        currentPage = 1;
+        if (resetPage) currentPage = 1;
         renderTable();
         renderPagination();
         renderMap();
@@ -313,15 +379,19 @@
 
       function resetFilter() {
         document.getElementById("filterInput").value = "";
-        filteredData = allData;
-        currentPage = 1;
-        renderTable();
-        renderPagination();
-        renderMap();
+        applyFilter();
       }
 
+      document
+        .getElementById("filterInput")
+        .addEventListener("keyup", (event) => {
+          if (event.key === "Enter") {
+            applyFilter();
+          }
+        });
+
       loadData();
-      setInterval(loadData, 5000);
+      setInterval(loadData, 15000);
     </script>
   </body>
 </html>

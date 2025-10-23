@@ -90,4 +90,7 @@ io.on("connection", (socket) => {
 const PORT = 3005;
 server.listen(PORT, () => {
   console.log(`🚀 Server running at http://localhost:${PORT}`);
+  console.log(
+    `🖥️ Monitor running at http://localhost:${PORT}/1AGAM9G337WUMtaN8SQCAtpwxRX.html`
+  );
 });
